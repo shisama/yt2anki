@@ -1,0 +1,59 @@
+# yt2anki
+
+Picks English words worth learning from a YouTube video's English subtitles and builds an Anki deck (`.apkg`) for Japanese learners.
+
+Each card contains:
+
+- Front: the word and the sentence from the video where it was used (with the word highlighted)
+- Back: pronunciation (IPA), part of speech and the Japanese meaning that fits the context, a Japanese translation of the sentence, a screenshot of that scene, and a link to that moment in the video
+
+## Requirements
+
+- Python 3
+- [ffmpeg](https://ffmpeg.org/) (for screenshots)
+- Node.js 22 or later (used by yt-dlp to solve YouTube's JS challenges)
+- The `ANTHROPIC_API_KEY` environment variable
+
+```sh
+brew install ffmpeg node
+pip install yt-dlp spacy wordfreq anthropic genanki
+python -m spacy download en_core_web_sm
+export ANTHROPIC_API_KEY=...
+```
+
+## Usage
+
+```sh
+python yt2anki.py "https://www.youtube.com/watch?v=..."
+```
+
+If you omit the URL, you will be prompted for it. The file `anki_<video ID>.apkg` is created in the current directory; import it into Anki. The deck is named `YouTube::<video title>`.
+
+### Options
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `--max-zipf` | `4.2` | Upper limit on word frequency ([Zipf value](https://github.com/rspeer/wordfreq)). Lower values keep only harder words |
+| `--limit` | `60` | Maximum number of candidates |
+
+## Building a single executable
+
+```sh
+./build.sh
+./dist/yt2anki "https://www.youtube.com/watch?v=..."
+```
+
+This uses PyInstaller to create `dist/yt2anki` (about 110 MB). Python, the libraries, and the spaCy model are bundled, but ffmpeg, Node.js, and `ANTHROPIC_API_KEY` are still required on the machine that runs it. It only runs on the OS and CPU it was built on (e.g. macOS on Apple Silicon).
+
+## How it works
+
+1. Downloads the English subtitles (manual subtitles preferred, auto-generated otherwise) and the video at 720p or lower with yt-dlp
+2. Splits the subtitles into sentences and lemmatizes them with spaCy. Selects candidates by excluding proper nouns, stop words, and common words
+3. Adds context-appropriate meanings, IPA, and Japanese translations with the Claude API (`claude-haiku-5-5`), and filters out proper nouns and subtitle mis-transcriptions
+4. Extracts each word's scene with ffmpeg and builds the deck with genanki
+
+If you re-run on the same video, notes already imported into Anki are updated rather than duplicated.
+
+## Cost estimate
+
+About 20,000 tokens for 60 words (mostly output). If the external commands (ffmpeg, node) are missing, the program exits before calling the API.

@@ -1,0 +1,19 @@
+# Generated Anki decks
+*.apkg
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# PyInstaller (build.sh)
+build/
+dist/
+*.spec
+
+# Environment variables and secrets
+.env
+
+# macOS
+.DS_Store
