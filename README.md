@@ -27,14 +27,24 @@ export ANTHROPIC_API_KEY=...
 python yt2anki.py "https://www.youtube.com/watch?v=..."
 ```
 
-If you omit the URL, you will be prompted for it. The file `anki_<video ID>.apkg` is created in the current directory; import it into Anki. The deck is named `YouTube::<video title>`.
+If you omit the URL, you will be prompted for it. The file `anki_<video ID>.apkg` is created in the current directory; it is then imported into Anki automatically (see below). The deck is named `YouTube::<video title>`.
 
 ### Options
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `--max-zipf` | `4.2` | Upper limit on word frequency ([Zipf value](https://github.com/rspeer/wordfreq)). Lower values keep only harder words |
+| `--level` | `b2` | Your CEFR level (`a1`–`c2`). Higher levels extract rarer words (max Zipf: a1 5.6, a2 5.1, b1 4.6, b2 4.2, c1 3.7, c2 3.2) |
+| `--max-zipf` | from `--level` | Upper limit on word frequency ([Zipf value](https://github.com/rspeer/wordfreq)). Lower values keep only harder words. Overrides `--level` |
 | `--limit` | `60` | Maximum number of candidates |
+| `--sync` | off | After importing, sync with AnkiWeb (AnkiConnect only; Anki must be signed in to AnkiWeb) |
+| `--no-import` | off | Only write the `.apkg` file; don't import it into Anki |
+
+### Importing into Anki
+
+After the deck is built, it is imported automatically:
+
+1. If Anki is running with the [AnkiConnect](https://ankiweb.net/shared/info/2055492159) add-on (code `2055492159`), the deck is imported silently.
+2. Otherwise the `.apkg` is opened with the OS default app (Anki's import dialog appears).
 
 ## Building a single executable
 

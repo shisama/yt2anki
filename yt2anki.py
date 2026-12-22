@@ -233,12 +233,70 @@ def build_deck(info, video, cards, workdir, out):
     package.write_to_file(out)
 
 
+def anki_connect(action, timeout=60, **params):
+    import urllib.request
+
+    req = urllib.request.Request(
+        "http://127.0.0.1:8765",
+        json.dumps({"action": action, "version": 6, "params": params}).encode(),
+        {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def import_to_anki(path, sync=False):
+    """Import via AnkiConnect if available, else open the file with the OS default app."""
+    path = str(Path(path).resolve())
+    try:
+        res = anki_connect("importPackage", path=path)
+        if res.get("error"):
+            print(f"AnkiConnect error: {res['error']}; falling back to the default app.")
+        else:
+            print("Imported into Anki via AnkiConnect.")
+            if sync:
+                try:
+                    res = anki_connect("sync", timeout=300)
+                    print(f"Sync failed: {res['error']}" if res.get("error")
+                          else "Synced with AnkiWeb.")
+                except (OSError, ValueError) as e:
+                    print(f"Sync failed: {e}")
+            return
+    except TimeoutError:
+        # A read timeout means the request was sent; Anki may still be importing.
+        print("AnkiConnect timed out; the import may still be running in Anki. "
+              f"If the deck doesn't appear, import it manually: {path}")
+        return
+    except ValueError:
+        print("Unexpected response from 127.0.0.1:8765; falling back to the default app.")
+    except OSError:
+        print("AnkiConnect not reachable; opening the file with the default app.")
+    if sys.platform == "win32":
+        cmd = ["cmd", "/c", "start", "", path]
+    else:
+        cmd = ["open" if sys.platform == "darwin" else "xdg-open", path]
+    try:
+        subprocess.run(cmd, check=False)
+    except OSError as e:
+        print(f"Could not open the file ({e}). Import it into Anki manually: {path}")
+
+
+# Words more common than this Zipf value are assumed known at the given CEFR level.
+# Higher levels use lower thresholds, so only rarer (harder) words are extracted.
+LEVEL_MAX_ZIPF = {"a1": 5.6, "a2": 5.1, "b1": 4.6, "b2": 4.2, "c1": 3.7, "c2": 3.2}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("url", nargs="?")
-    ap.add_argument("--max-zipf", type=float, default=4.2,
-                    help="lower values keep only harder words")
+    ap.add_argument("--level", type=str.lower, choices=sorted(LEVEL_MAX_ZIPF), default="b2",
+                    help="learner's CEFR level (a1-c2); sets the word difficulty (default: b2)")
+    ap.add_argument("--max-zipf", type=float, default=None,
+                    help="lower values keep only harder words (overrides --level)")
     ap.add_argument("--limit", type=int, default=60, help="maximum number of candidates")
+    ap.add_argument("--sync", action="store_true",
+                    help="sync with AnkiWeb after importing (requires AnkiConnect)")
+    ap.add_argument("--no-import", action="store_true",
+                    help="only write the .apkg file; don't import it into Anki")
     args = ap.parse_args()
     # Check external commands first so API calls aren't wasted
     missing = [c for c in ("ffmpeg", "node") if shutil.which(c) is None]
@@ -256,7 +314,8 @@ def main():
         info, sub, video = fetch(url, workdir)
         data = json.loads(sub.read_text(encoding="utf-8"))
         cards = candidates(sentences(timed_words(data)), nlp,
-                           args.max_zipf, args.limit)
+                           args.max_zipf if args.max_zipf is not None
+                           else LEVEL_MAX_ZIPF[args.level], args.limit)
         cards = annotate(cards)
         if not cards:
             sys.exit("No target words found.")
@@ -264,6 +323,8 @@ def main():
         print("Building deck...")
         build_deck(info, video, cards, workdir, out)
         print(f"Done: {out} ({len(cards)} cards)")
+        if not args.no_import:
+            import_to_anki(out, sync=args.sync)
 
 
 if __name__ == "__main__":
