@@ -16,7 +16,7 @@ Each card contains:
 
 ```sh
 brew install ffmpeg node
-pip install yt-dlp spacy wordfreq anthropic genanki
+pip install yt-dlp spacy wordfreq cmudict anthropic genanki
 python -m spacy download en_core_web_sm
 export ANTHROPIC_API_KEY=...
 ```
@@ -33,11 +33,15 @@ If you omit the URL, you will be prompted for it. The file `anki_<video ID>.apkg
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `--level` | `b2` | Your CEFR level (`a1`–`c2`). Higher levels extract rarer words (max Zipf: a1 5.6, a2 5.1, b1 4.6, b2 4.2, c1 3.7, c2 3.2) |
-| `--max-zipf` | from `--level` | Upper limit on word frequency ([Zipf value](https://github.com/rspeer/wordfreq)). Lower values keep only harder words. Overrides `--level` |
+| `--level` | `b2` | Your CEFR level (`a1`–`c2`). Only words **above** this level are extracted (see below) |
+| `--max-zipf` | from `--level` | Upper limit on word frequency ([Zipf value](https://github.com/rspeer/wordfreq)). Lower values keep only harder words. Used for words missing from the CEFR lists; if given explicitly it also caps listed words |
 | `--limit` | `60` | Maximum number of candidates |
 | `--sync` | off | After importing, sync with AnkiWeb (AnkiConnect only; Anki must be signed in to AnkiWeb) |
 | `--no-import` | off | Only write the `.apkg` file; don't import it into Anki |
+
+### CEFR levels
+
+Word levels come from the [CEFR-J Wordlist](https://github.com/openlanguageprofiles/olp-en-cefrj) (A1–B2) and the Octanove Vocabulary Profile (C1–C2, CC BY-SA 4.0), downloaded to `~/.cache/yt2anki/` on first run. A word is kept only if its level is above `--level`. Words missing from the lists (rare words, names of things, etc.) are kept if their Zipf value is at most the cap implied by `--level` (a1 5.6, a2 5.1, b1 4.6, b2 4.2, c1 3.7, c2 3.2). If the lists can't be downloaded, only the Zipf cap is used.
 
 ### Importing into Anki
 
