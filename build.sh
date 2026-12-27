@@ -23,6 +23,7 @@ fi
     --collect-all yt_dlp_ejs \
     --collect-data genanki \
     --collect-data cmudict \
+    --copy-metadata cmudict \
     --copy-metadata spacy \
     --copy-metadata en_core_web_sm \
     yt2anki.py
