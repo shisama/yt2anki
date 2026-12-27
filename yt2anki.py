@@ -2,12 +2,14 @@
 """Build an Anki deck of English vocabulary from a YouTube URL.
 
 Usage: python yt2anki.py "https://www.youtube.com/watch?v=..."
-Requires: ffmpeg, Node.js 22+, and the ANTHROPIC_API_KEY environment variable
+Requires: ffmpeg, Node.js 22+, and either Anthropic credentials (the
+ANTHROPIC_API_KEY environment variable or `ant auth login`) or a running Ollama server with a model pulled
 """
 import argparse
 import hashlib
 import html
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -15,16 +17,27 @@ import sys
 import tempfile
 from pathlib import Path
 
-MODEL = "claude-haiku-5-5"
+ANTHROPIC_MODEL = "claude-haiku-5-5"
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "gemma4:e4b")
+OLLAMA_URL = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
 # Make yt-dlp use Node.js instead of Deno
 JS = {"js_runtimes": {"node": {}}}
 
 
-def fetch(url, workdir):
-    """Download English subtitles (manual preferred) and the video (720p or lower)."""
+def fetch(url, workdir, cookies_from_browser=None):
+    """Download English subtitles (manual preferred) and the video (720p or lower).
+
+    cookies_from_browser: "BROWSER[:PROFILE]" to reuse that browser's YouTube
+    cookies (works around "Sign in to confirm you're not a bot").
+    """
     import yt_dlp
 
-    with yt_dlp.YoutubeDL({"quiet": True, "noplaylist": True, **JS}) as ydl:
+    common = {**JS, "noplaylist": True}
+    if cookies_from_browser:
+        browser, _, profile = cookies_from_browser.partition(":")
+        common["cookiesfrombrowser"] = (browser.lower(), profile or None)
+
+    with yt_dlp.YoutubeDL({"quiet": True, **common}) as ydl:
         info = ydl.extract_info(url, download=False)
 
     manual = info.get("subtitles") or {}
@@ -37,8 +50,7 @@ def fetch(url, workdir):
         sys.exit("No English subtitles found.")
 
     opts = {
-        **JS,
-        "noplaylist": True,
+        **common,
         "format": "bv*[height<=720]/b[height<=720]",
         "outtmpl": str(workdir / "video.%(ext)s"),
         "writesubtitles": not is_auto,
@@ -245,14 +257,82 @@ def ipa_of(word, *alts):
 POS_JA = {"NOUN": "名詞", "VERB": "動詞", "ADJ": "形容詞", "ADV": "副詞"}
 
 
-def annotate(cards, batch=20):
-    """Add context-appropriate meanings and translations via the Claude API.
+def make_anthropic(model):
+    """Return chat(prompt) -> (text, input_tokens, output_tokens) for the Anthropic API."""
+    import anthropic
+
+    try:
+        # Uses ANTHROPIC_API_KEY, or the profile created by `ant auth login`
+        client = anthropic.Anthropic()
+    except anthropic.AnthropicError as e:
+        sys.exit(f"Anthropic credentials not found: {e}\n"
+                 "Set ANTHROPIC_API_KEY or run `ant auth login`.")
+
+    def chat(prompt):
+        res = client.messages.create(
+            model=model, max_tokens=8000,
+            messages=[{"role": "user", "content": prompt}])
+        text = "".join(b.text for b in res.content if b.type == "text")
+        return text, res.usage.input_tokens, res.usage.output_tokens
+    return chat
+
+
+def make_ollama(model):
+    """Return chat(prompt) -> (text, input_tokens, output_tokens) for a local Ollama model."""
+    import urllib.error
+    import urllib.request
+
+    base = OLLAMA_URL.rstrip("/")
+
+    def call(path, payload=None, timeout=600):
+        req = urllib.request.Request(
+            base + path, headers={"Content-Type": "application/json"},
+            data=None if payload is None else json.dumps(payload).encode())
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.load(r)
+        except urllib.error.URLError as e:
+            sys.exit(f"Could not reach Ollama at {base} ({getattr(e, 'reason', e)}). "
+                     "Is it running?")
+
+    # Fail before downloading anything if the server or model is unavailable
+    names = {m["name"] for m in call("/api/tags", timeout=10).get("models", [])}
+    if model not in names and f"{model}:latest" not in names:
+        sys.exit(f"Ollama model `{model}` is not pulled (try: ollama pull {model}).")
+
+    def chat(prompt):
+        res = call("/api/chat", {
+            "model": model, "stream": False, "format": "json",
+            "messages": [{"role": "user", "content": prompt}],
+            "options": {"num_ctx": 8192, "temperature": 0}})
+        return (res["message"]["content"],
+                res.get("prompt_eval_count", 0), res.get("eval_count", 0))
+    return chat
+
+
+def choose_llm(choice, model):
+    """Pick the backend (asking if not given) and return chat(prompt)."""
+    if choice is None:
+        if not sys.stdin.isatty():
+            sys.exit("Specify the LLM with --llm anthropic|ollama.")
+        print("Which LLM should generate meanings and translations?")
+        print(f"  1) Anthropic API ({ANTHROPIC_MODEL}; needs ANTHROPIC_API_KEY or `ant auth login`; billed)")
+        print(f"  2) Local Ollama ({OLLAMA_MODEL})")
+        while (ans := input("Choose [1/2]: ").strip()) not in ("1", "2"):
+            pass
+        choice = "anthropic" if ans == "1" else "ollama"
+    if choice == "anthropic":
+        return make_anthropic(model or ANTHROPIC_MODEL)
+    return make_ollama(model or OLLAMA_MODEL)
+
+
+def annotate(cards, chat, batch=20):
+    """Add context-appropriate meanings and translations via an LLM.
+
+    chat(prompt) -> (text, input_tokens, output_tokens).
 
     IPA (CMUdict) and part of speech (spaCy) are already set in candidates().
     """
-    import anthropic
-
-    client = anthropic.Anthropic()
     done = []
     total_in = total_out = 0
     for i in range(0, len(cards), batch):
@@ -279,14 +359,10 @@ def annotate(cards, batch=20):
             + json.dumps({"words": words, "sentences": sentences},
                          ensure_ascii=False))
         for attempt in range(2):
-            res = client.messages.create(
-                model=MODEL, max_tokens=8000,
-                messages=[{"role": "user", "content": prompt}])
-            used_in, used_out = res.usage.input_tokens, res.usage.output_tokens
+            text, used_in, used_out = chat(prompt)
             total_in += used_in
             total_out += used_out
             print(f"  Tokens: input {used_in:,} / output {used_out:,}")
-            text = "".join(b.text for b in res.content if b.type == "text")
             try:
                 data = json.loads(text[text.index("{"):text.rindex("}") + 1])
                 rows = data["words"]
@@ -421,6 +497,14 @@ def main():
     ap.add_argument("--max-zipf", type=float, default=None,
                     help="lower values keep only harder words (overrides --level)")
     ap.add_argument("--limit", type=int, default=60, help="maximum number of candidates")
+    ap.add_argument("--llm", choices=("anthropic", "ollama"), default=None,
+                    help="LLM backend for meanings/translations (asked interactively if omitted)")
+    ap.add_argument("--model", default=None,
+                    help=f"model name (default: {ANTHROPIC_MODEL} for anthropic, "
+                         f"$OLLAMA_MODEL or {OLLAMA_MODEL} for ollama)")
+    ap.add_argument("--cookies-from-browser", metavar="BROWSER[:PROFILE]", default=None,
+                    help="use YouTube cookies from this browser (e.g. chrome, safari, firefox) "
+                         "when YouTube asks to confirm you're not a bot")
     ap.add_argument("--sync", action="store_true",
                     help="sync with AnkiWeb after importing (requires AnkiConnect)")
     ap.add_argument("--no-import", action="store_true",
@@ -431,6 +515,7 @@ def main():
     if missing:
         sys.exit(f"{', '.join(missing)} not found. "
                  "Please install first (e.g. brew install ffmpeg).")
+    chat = choose_llm(args.llm, args.model)
     url = args.url or input("YouTube URL: ").strip()
 
     import spacy
@@ -440,13 +525,13 @@ def main():
         workdir = Path(tmp)
         cefr = load_cefr()
         print("Downloading...")
-        info, sub, video = fetch(url, workdir)
+        info, sub, video = fetch(url, workdir, args.cookies_from_browser)
         data = json.loads(sub.read_text(encoding="utf-8"))
         max_zipf = args.max_zipf if args.max_zipf is not None else LEVEL_MAX_ZIPF[args.level]
         cards = candidates(sentences(timed_words(data)), nlp, max_zipf, args.limit,
                            cefr=cefr, level_rank=CEFR_ORDER.index(args.level),
                            explicit_cap=args.max_zipf)
-        cards = annotate(cards)
+        cards = annotate(cards, chat)
         if not cards:
             sys.exit("No target words found.")
         out = f"anki_{info['id']}.apkg"

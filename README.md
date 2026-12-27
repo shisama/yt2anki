@@ -12,13 +12,16 @@ Each card contains:
 - Python 3
 - [ffmpeg](https://ffmpeg.org/) (for screenshots)
 - Node.js 22 or later (used by yt-dlp to solve YouTube's JS challenges)
-- The `ANTHROPIC_API_KEY` environment variable
+- One of the following for generating meanings and translations (you choose at run time):
+  - Anthropic API credentials (billed): the `ANTHROPIC_API_KEY` environment variable, or a profile created with `ant auth login`
+  - [Ollama](https://ollama.com/) running locally with a model pulled (default: `gemma4:e4b`)
 
 ```sh
 brew install ffmpeg node
 pip install yt-dlp spacy wordfreq cmudict anthropic genanki
 python -m spacy download en_core_web_sm
-export ANTHROPIC_API_KEY=...
+export ANTHROPIC_API_KEY=...   # for the Anthropic API
+ollama pull gemma4:e4b          # for local Ollama
 ```
 
 ## Usage
@@ -57,17 +60,31 @@ After the deck is built, it is imported automatically:
 ./dist/yt2anki "https://www.youtube.com/watch?v=..."
 ```
 
-This uses PyInstaller to create `dist/yt2anki` (about 110 MB). Python, the libraries, and the spaCy model are bundled, but ffmpeg, Node.js, and `ANTHROPIC_API_KEY` are still required on the machine that runs it. It only runs on the OS and CPU it was built on (e.g. macOS on Apple Silicon).
+This uses PyInstaller to create `dist/yt2anki` (about 110 MB). Python, the libraries, and the spaCy model are bundled, but ffmpeg, Node.js, and Anthropic credentials or a running Ollama are still required on the machine that runs it. It only runs on the OS and CPU it was built on (e.g. macOS on Apple Silicon).
 
 ## How it works
 
 1. Downloads the English subtitles (manual subtitles preferred, auto-generated otherwise) and the video at 720p or lower with yt-dlp
 2. Splits the subtitles into sentences and lemmatizes them with spaCy. Selects candidates by excluding proper nouns, stop words, and common words
-3. Adds context-appropriate meanings, IPA, and Japanese translations with the Claude API (`claude-haiku-5-5`), and filters out proper nouns and subtitle mis-transcriptions
+3. Adds context-appropriate meanings, IPA, and Japanese translations with the LLM you choose at run time (the Claude API with `claude-haiku-5-5`, or a local Ollama model, `gemma4:e4b` by default), and filters out proper nouns and subtitle mis-transcriptions
 4. Extracts each word's scene with ffmpeg and builds the deck with genanki
 
 If you re-run on the same video, notes already imported into Anki are updated rather than duplicated.
 
+## If YouTube asks you to sign in
+
+If the download fails with "Sign in to confirm you're not a bot", reuse the cookies of a browser where you are signed in to YouTube:
+
+```sh
+python yt2anki.py "https://www.youtube.com/watch?v=..." --cookies-from-browser chrome
+```
+
+`BROWSER[:PROFILE]` accepts the browsers supported by yt-dlp (e.g. `chrome`, `firefox`, `safari`, `edge`; `chrome:Profile 1` selects a profile). The cookies are only read locally and passed to yt-dlp; they are used only when you pass the option. On macOS, reading the cookies may show a Keychain prompt (Chrome) or need Full Disk Access for your terminal (Safari).
+
+## Choosing the LLM
+
+When you run the program it asks whether to use the Anthropic API or local Ollama. To skip the question (or to run non-interactively, where it is required), pass `--llm anthropic` or `--llm ollama`. `--model` overrides the model name; for Ollama the default can also be set with `OLLAMA_MODEL`, and the server address with `OLLAMA_HOST`. Meaning/translation quality depends on the model, so check the result when using a small local model.
+
 ## Cost estimate
 
-About 20,000 tokens for 60 words (mostly output). If the external commands (ffmpeg, node) are missing, the program exits before calling the API.
+About 20,000 tokens for 60 words (mostly output). The Anthropic API is billed per token; local Ollama has no API cost. If the external commands (ffmpeg, node) are missing, the program exits before calling the LLM.
